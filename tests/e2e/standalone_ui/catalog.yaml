@@ -124,6 +124,20 @@ cases:
         - "couldn't refresh the cost data"
         - "Cost data is refreshing again"
         - "No new AWS cost data"
+        - "I still can't refresh the cost data"
+
+  # QA of 6-12 Nov: one exact data-through time, and a warning when the data is old
+  - id: status_freshness
+    group: status
+    where: dm
+    note: "the hour of max(chargeperiodend) in 24 h or 12 h form; when the data is > 2 days old, the answer says so"
+    text: "How current is the cost data you're answering from?"
+    expect:
+      contains_any:
+        - '{{ data_through_hour }}'
+        - '(?i)\b{{ (data_through_hour[:2] | int) % 12 or 12 }}(:00)?\s*{{ "pm" if (data_through_hour[:2] | int) >= 12 else "am" }}\b'
+      contains:
+        - '{% if data_days_old | int > 2 %}(?i)\b{{ data_days_old }} days|days? (ago|old)|weeks? (ago|old)|not (up to date|current)|out of date|stale{% endif %}'
 
   # ---------------------------------------------------------------- scheduled tasks (all removed at the end)
   - id: sch_reminder
@@ -760,6 +774,33 @@ cases:
         SELECT tags['Name'] FROM focus WHERE billingperiodstart = TIMESTAMP '{{ prev_month_start }}'
         AND chargecategory = 'Usage' AND coalesce(tags['Name'], '') <> ''
         GROUP BY 1 ORDER BY sum(billedcost) DESC LIMIT 1
+
+  # QA of 6-12 Nov: a tag named by its value only; the answer must be that tag's cost, never the account's
+  - id: qa_tag_by_value
+    group: columns
+    where: dm
+    covers: [tags, billedcost, chargecategory]
+    text: "What is the cost of the {{ small_name_tag }} tag?"
+    truth:
+      cost: >-
+        SELECT sum(billedcost) FROM focus WHERE chargecategory = 'Usage'
+        AND tags['Name'] = '{{ small_name_tag | sql }}'
+
+  # QA of 6-12 Nov: resources billed every hour of the month, of any service (NAT gateways too)
+  - id: qa_always_on
+    group: columns
+    where: dm
+    covers: [resourceid, pricingunit, pricingquantity, chargeperiodstart]
+    text: "Was anything in our account running 24/7 in {{ prev_month_name }}?"
+    truth_text:
+      resource: >-
+        SELECT regexp_extract(resourceid, '([^/:]+)$', 1) FROM focus
+        WHERE billingperiodstart = TIMESTAMP '{{ prev_month_start }}' AND chargecategory = 'Usage'
+        AND pricingunit = 'Hours' AND coalesce(resourceid, '') <> ''
+        GROUP BY resourceid
+        HAVING sum(pricingquantity) >= 0.98 * date_diff('hour', TIMESTAMP '{{ prev_month_start }}',
+          TIMESTAMP '{{ prev_month_start }}' + INTERVAL 1 MONTH)
+        ORDER BY sum(billedcost) DESC, resourceid LIMIT 1
 
   - id: col_discounts
     group: columns

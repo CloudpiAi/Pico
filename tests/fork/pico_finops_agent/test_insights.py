@@ -158,3 +158,9 @@ def test_a_service_that_started_mid_week_still_counts_as_an_increase(tmp_path):
 
     s3 = [s for s in out["spikes"] if s["name"] == "Amazon S3"]
     assert s3 and s3[0]["avg7"] == pytest.approx(40.0 / 7, abs=0.01)       # the account has a full week: S3 was $0 on 5 days
+
+
+def test_data_end_is_the_exact_end_the_answers_use(cache):
+    """The one "data through" time for notices and answers alike: max(chargeperiodend) of Usage rows."""
+    out = insights.compute(cache, insights.Thresholds())
+    assert out["data_end"] == "2026-11-05T06:00:00" and out["last_full_day"] == "2026-11-04"

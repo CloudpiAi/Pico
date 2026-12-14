@@ -230,7 +230,8 @@ def run_load(cfg, force=False):
                 from . import insights
 
                 state["last_result"]["insights"] = insights.compute(cfg.cache_path, insights.Thresholds.from_env())
-                state["data_through"] = (state["last_result"]["insights"] or {}).get("last_full_day")
+                found = state["last_result"]["insights"] or {}
+                state["data_through"], state["data_end"] = found.get("last_full_day"), found.get("data_end")
             except Exception as e:  # noqa: BLE001
                 _log(cfg, "insights_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
         rc = _RC.get(status, RC_RETRY)

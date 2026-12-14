@@ -160,3 +160,38 @@ def test_top_service_ranks_every_charge_like_the_expected_cost(tmp_path):
         assert t.vars()["top_service"] == "Amazon S3"
     finally:
         t.close()
+
+
+# -- QA of 6-12 Nov: the values the freshness and tag-by-value cases need --
+
+def test_vars_give_the_exact_data_end_and_its_age(truth):
+    from datetime import timezone
+
+    v = truth.vars()
+    assert v["data_through_hour"] == "11:00"  # max(chargeperiodend) of Usage rows: 3 Nov 11:00
+    assert v["data_days_old"] == str((datetime.now(timezone.utc).date() - datetime(2026, 11, 3).date()).days)
+
+
+def _tagged(path):
+    c = duckdb.connect(str(path))
+    c.execute("CREATE TABLE focus (billingperiodstart TIMESTAMP, chargeperiodend TIMESTAMP, billedcost DOUBLE, "
+              "chargecategory VARCHAR, tags MAP(VARCHAR, VARCHAR))")
+    for name, cost, cat in (("big-db", 500.0, "Usage"), ("tiny-db", 0.12, "Usage"), ("tiny-db", 0.24, "Usage"),
+                            ("dust", 0.001, "Usage"), ("", 0.05, "Usage"), ("taxed", 0.02, "Tax")):
+        c.execute("INSERT INTO focus VALUES ('2026-11-01', '2026-11-02 01:00', ?, ?, MAP {'Name': ?})",
+                  [cost, cat, name])
+    c.close()
+    return str(path)
+
+
+def test_small_name_tag_is_the_cheapest_named_usage_value_worth_a_cent(tmp_path):
+    """a tag that costs cents next to an account that costs hundreds makes a dropped filter obvious."""
+    t = Truth(_tagged(tmp_path / "focus.duckdb"))
+    try:
+        assert t.vars()["small_name_tag"] == "tiny-db"
+    finally:
+        t.close()
+
+
+def test_no_tags_column_leaves_small_name_tag_out(truth):
+    assert "small_name_tag" not in truth.vars()
