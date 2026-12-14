@@ -282,3 +282,66 @@ def test_tag_example_reads_the_map_and_treats_blank_as_no_tag(db):
     rows = {r["team"]: r["cost"] for r in rows_of(db, examples()["A tag, usage only"])}
     assert set(rows) == {"web", "data", "(no team tag)"}
     assert round(sum(rows.values()), 2) == round(total(NOV, EC2), 2)  # Usage rows: no tax
+
+
+# ---------- QA of 6-12 Nov ----------
+
+def test_prompt_never_drops_a_filter_the_question_names():
+    """Asked for "the web-db tag", the agent once answered with the whole account's total, not the tag's few cents."""
+    low = cost_section().lower()
+    assert "every filter the question names" in low
+    assert "never report a total without that filter" in low
+    assert "nothing matched" in low
+
+
+def test_tag_value_lookup_finds_the_key(db):
+    """a tag named by its value only ("the web-db tag") needs its key first."""
+    sql = inline_sql("Tag key of a value").replace("web-db", "web")
+    assert rows_of(db, sql)[0]["tag_key"] == "team"
+
+
+def test_prompt_gives_one_data_through_time_and_the_real_range():
+    """answers said "through November 4" and "through November 5 at 16:00 UTC"; one said "August" for data
+    that starts in February."""
+    low = cost_section().lower()
+    assert "through 5 nov 16:00 utc" in low and "the same way every time" in low
+    assert "min(billingperiodstart)" in low and "never guess the range" in low
+
+
+def test_data_age_query_runs_and_counts_days(db):
+    """answers 5 days stale with no warning. The age comes from SQL, not from the model's idea of today."""
+    (row,) = rows_of(db, inline_sql("Data age"))
+    assert row["data_through"] == datetime(2026, 11, 7, 1, 0)  # Usage rows only, as "Data through"
+    assert isinstance(row["days_old"], int) and row["days_old"] >= 0
+
+
+def test_prompt_says_to_warn_when_the_data_is_old():
+    low = cost_section().lower()
+    assert "days_old" in low and "more than 2 days old" in low
+    assert "newer costs are not in" in low
+
+
+def test_prompt_counts_every_hourly_resource_for_always_on_questions():
+    """Asked "is anything running 24/7?", the agent once said "No" while 2 NAT gateways were billed every hour."""
+    low = cost_section().lower()
+    assert "24/7" in low and "nat gateway" in low and "not only ec2 instances" in low
+
+
+def test_always_on_query_finds_a_resource_billed_every_hour():
+    c = duckdb.connect(":memory:")
+    c.sql("CREATE TABLE focus (" + ", ".join(f"{n} {t}" for n, t in CACHE_COLUMNS.items()) + ")")
+    names = list(CACHE_COLUMNS)
+    rows = []
+    for h in range(48):  # 1-2 Nov: the NAT Gateway every hour, the instance only 8 hours a day
+        start = NOV + timedelta(hours=h)
+        rows.append(_row(billingperiodstart=NOV, servicename=EC2, resourceid="arn:aws:ec2:us-east-1:1:natgateway/nat-1",
+                         resourcetype="natgateway", pricingunit="Hours", pricingquantity=1.0, billedcost=0.045,
+                         chargeperiodstart=start, chargeperiodend=start + timedelta(hours=1)))
+        if h % 24 < 8:
+            rows.append(_row(billingperiodstart=NOV, servicename=EC2, resourceid="i-dev", resourcetype="instance",
+                             pricingunit="Hours", pricingquantity=1.0, billedcost=0.1,
+                             chargeperiodstart=start, chargeperiodend=start + timedelta(hours=1)))
+    c.executemany(f"INSERT INTO focus VALUES ({', '.join('?' * len(names))})", [[r[n] for n in names] for r in rows])
+    found = rows_of(c, inline_sql("Always on this month"))
+    assert [r["resource"] for r in found] == ["arn:aws:ec2:us-east-1:1:natgateway/nat-1"]
+    assert found[0]["hours"] == 48

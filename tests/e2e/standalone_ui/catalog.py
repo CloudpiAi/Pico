@@ -274,7 +274,7 @@ def render(case: Case, vars_: dict) -> Case:
     exp = case.expect
 
     def pats(items):
-        filled = [_r(p, vars_) for p in items]
+        filled = [f for f in (_r(p, vars_) for p in items) if f != ""]  # a pattern an {% if %} empties is no check
         for p in filled:
             _compile(case.id, p)
         return filled

@@ -10,7 +10,7 @@ month) is left out, and a case that needs it is SKIP.
 
 import re
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 import duckdb
@@ -77,6 +77,16 @@ class Truth:
         through_ts = through[0] if through and through[0] is not None else None
         if through_ts is not None:
             v["data_through"] = through_ts.strftime("%Y-%m-%d")
+            v["data_through_hour"] = through_ts.strftime("%H:%M")  # the exact end the answers must give
+            v["data_days_old"] = str((datetime.now(timezone.utc).date() - through_ts.date()).days)
+        try:  # the cheapest Name tag worth a cent: a dropped tag filter returns a far bigger total
+            row = self._row(
+                "SELECT tags['Name'] FROM focus WHERE chargecategory = 'Usage' AND coalesce(tags['Name'], '') <> '' "
+                "GROUP BY 1 HAVING sum(billedcost) >= 0.01 ORDER BY sum(billedcost), 1 LIMIT 1")
+        except duckdb.Error:  # no tags column
+            row = None
+        if row:
+            v["small_name_tag"] = str(row[0])
         newest = months[0]
         next_month = newest.replace(year=newest.year + (newest.month == 12), month=newest.month % 12 + 1)
         partial = through_ts is None or through_ts < next_month
