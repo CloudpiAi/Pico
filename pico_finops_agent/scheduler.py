@@ -146,10 +146,16 @@ def _post_slack(token, channel, text):
 
 
 STALE_DAYS_DEFAULT = 3
+FAILURE_REPEAT = timedelta(hours=24)  # a failure that lasts is posted again once a day, not once forever
+AGE_SHOWN_DAYS = 2  # the failure alert says how old the data is from this age on
+
+
+def _now():
+    return datetime.now(timezone.utc)
 
 
 def _today():
-    return datetime.now(timezone.utc).date()
+    return _now().date()
 
 
 def _stale_days():
@@ -163,6 +169,19 @@ def _stale_days():
 def _day_label(iso):
     d = date.fromisoformat(iso)
     return f"{d.strftime('%a')} {d.day} {d.strftime('%b')}"
+
+
+def _through_label(iso):
+    """'Thu 5 Nov 16:00 UTC' for the exact end (state.json data_end, as the answers give it); a bare day
+    ('Wed 4 Nov') for a state.json written before data_end existed."""
+    if "T" not in iso:
+        return _day_label(iso)
+    t = datetime.fromisoformat(iso)
+    return f"{_day_label(t.date().isoformat())} {t:%H:%M} UTC"
+
+
+def _age_days(iso):
+    return (_today() - date.fromisoformat(iso[:10])).days
 
 
 def _alerts_path():
@@ -194,12 +213,25 @@ def _post(token, channel, text, event, **kw):
         return False
 
 
-def failure_text(problem, data_through):
+def failure_text(problem, data_through, repeat=False):
     code = f" ({problem['aws_code']})" if problem.get("aws_code") else ""  # e.g. ExpiredTokenException
-    text = f":warning: I couldn't refresh the cost data: {problem['summary']}{code}. {problem['action']}"
+    lead = "I still can't refresh the cost data" if repeat else "I couldn't refresh the cost data"
+    text = f":warning: {lead}: {problem['summary']}{code}. {problem['action']}"
     if data_through:
-        text += f" Until then, answers use data through {_day_label(data_through)}."
+        age = _age_days(data_through)
+        old = f" ({age} days old)" if age >= AGE_SHOWN_DAYS else ""
+        text += f" Until then, answers use data through {_through_label(data_through)}{old}."
     return text
+
+
+def _failure_due(alerts, problem):
+    """A new problem is posted at once; the same one again once FAILURE_REPEAT has passed since the last post."""
+    if alerts.get("failure") != problem.get("code"):
+        return True
+    try:
+        return _now() - datetime.fromisoformat(alerts["failure_at"]) >= FAILURE_REPEAT
+    except (KeyError, TypeError, ValueError):  # alerts.json from before failure_at: post once more, then daily
+        return True
 
 
 def _notify_after_load(rc, final=True):
@@ -219,24 +251,27 @@ def _after_load(rc, final):
     except (OSError, ValueError):
         return
     alerts = _read_alerts()
-    through = state.get("data_through")
+    through = state.get("data_end") or state.get("data_through")
     if rc != 0:
         problem = state.get("problem")
-        if final and problem and alerts.get("failure") != problem.get("code"):
-            if _post(token, channel, failure_text(problem, through), "slack_alert_sent", problem=problem.get("code")):
-                alerts["failure"] = problem.get("code")
+        if final and problem and _failure_due(alerts, problem):
+            repeat = alerts.get("failure") == problem.get("code")
+            if _post(token, channel, failure_text(problem, through, repeat), "slack_alert_sent",
+                     problem=problem.get("code"), repeat=repeat):
+                alerts["failure"], alerts["failure_at"] = problem.get("code"), _now().isoformat(timespec="seconds")
                 _write_alerts(alerts)
         return
     if alerts.get("failure"):
         if _post(token, channel, ":white_check_mark: Cost data is refreshing again; the earlier problem is fixed.",
                  "slack_recovery_sent"):
             alerts["failure"] = None
+            alerts.pop("failure_at", None)
             _write_alerts(alerts)
     alerts = _announce(token, channel, state, alerts)
     if through:
-        age = (_today() - date.fromisoformat(through)).days
+        age = _age_days(through)
         if age > _stale_days() and not alerts.get("stale"):
-            text = (f":warning: No new AWS cost data for {age} days: the newest is from {_day_label(through)}. "
+            text = (f":warning: No new AWS cost data for {age} days: the newest is from {_through_label(through)}. "
                     "The AWS FOCUS export may have stopped; check Billing and Cost Management -> Data Exports.")
             if _post(token, channel, text, "slack_stale_sent", days=age):
                 alerts["stale"] = True
@@ -274,11 +309,20 @@ def _announce(token, channel, state, alerts):
         return alerts
 
 
+def _retry_pending():
+    return _SCHEDULER is not None and _SCHEDULER.get_job("pico_finops_agent_retry") is not None
+
+
 def announce_new_data():
-    """A load asked for in Slack runs as its own `pico focus-data load` process, so its notice is posted from here."""
+    """A load asked for in Slack runs as its own `pico focus-data load` process, so its notice is posted from here,
+    and so is its failure: it has no retry, and nothing else would tell the channel."""
     state = _read_state()
-    if state and not state.get("problem"):
+    if not state:
+        return
+    if not state.get("problem"):
         _notify_after_load(0)  # recovery, notice and stale check, each posted once
+    elif not (state.get("load_in_progress") or load_running() or _retry_pending()):
+        _notify_after_load(RC_RETRY)  # once per problem, then daily while it lasts
 
 
 def mark_current_load_announced():
@@ -412,7 +456,10 @@ def tasks_ok_at():
 def build_scheduler():
     global _SCHEDULER
     sched = BackgroundScheduler(job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 300})
-    sched.add_job(_run_job, CronTrigger.from_crontab(job_cron(), timezone="UTC"), id=JOB_ID, replace_existing=True)
+    # No grace limit on the load: a host that slept through 18:00 (a closed laptop) loads once when it wakes,
+    # instead of APScheduler skipping the run as more than 5 minutes late.
+    sched.add_job(_run_job, CronTrigger.from_crontab(job_cron(), timezone="UTC"), id=JOB_ID, replace_existing=True,
+                  misfire_grace_time=None)
     sched.add_job(watch, "interval", minutes=1, id=WATCH_JOB_ID, replace_existing=True)
     _install_tasks(sched)
     _SCHEDULER = sched

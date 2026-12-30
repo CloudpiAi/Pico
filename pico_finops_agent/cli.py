@@ -109,8 +109,9 @@ def _status_lines(status):
     problem = last.get("problem")
     if problem:
         lines.append((False, f"last load: {problem.get('summary')}. {problem.get('action')}"))
-    elif last.get("data_through"):
-        lines.append((True, f"data: through {last.get('data_through')} (local copy "
+    elif last.get("data_end") or last.get("data_through"):
+        through = last.get("data_end") or last.get("data_through")  # data_end: the exact time the answers give
+        lines.append((True, f"data: through {through} (local copy "
                             f"{'present' if status.get('cache_exists') else 'missing: rebuilt on the next load'})"))
     return lines
 

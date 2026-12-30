@@ -212,6 +212,7 @@ FULL_VARS = {
     "top_service": "Amazon EC2", "second_service": "Amazon S3", "top_account": "123456789012",
     "top_region": "us-east-1", "data_through": "2026-11-10", "me": "U0ME", "test_channel": "C0TEST",
     "outside_channel": "C0OUT", "test_channel_name": "cost-tests", "outside_channel_name": "no-bot",
+    "data_through_hour": "21:00", "data_days_old": "32", "small_name_tag": "web-db",
 }
 
 
@@ -264,3 +265,38 @@ def test_the_shipped_catalog_types_channel_names_not_ids():
     text = open(SHIPPED, encoding="utf-8").read()
     assert "<#" not in text
     assert "#{{ test_channel_name }}" in text and "#{{ outside_channel_name }}" in text
+
+
+# -- QA of 6-12 Nov --
+
+def _rendered(case_id, **over):
+    return catalog.render(_shipped()[case_id], {**FULL_VARS, **over})
+
+
+def test_tag_by_value_asks_for_the_tag_by_its_value_and_expects_its_cost_only():
+    """Asked "What is the cost of the web-db tag?", the agent once answered with the whole account's total."""
+    c = _rendered("qa_tag_by_value")
+    assert "web-db" in c.text and "Name" not in c.text  # the value only, as a person asks
+    assert "tags['Name'] = 'web-db'" in c.truth["cost"] and "'Usage'" in c.truth["cost"]
+
+
+def test_always_on_expects_the_top_hourly_resource_of_any_service():
+    """Asked about 24/7 resources, the agent once said none while 2 NAT gateways were billed every hour."""
+    c = _rendered("qa_always_on")
+    assert "24/7" in c.text and "October 2026" in c.text
+    sql = c.truth_text["resource"]
+    assert "pricingunit = 'Hours'" in sql and "servicename" not in sql.split("WHERE")[1]  # not only EC2
+
+
+def test_freshness_expects_the_exact_hour_and_a_warning_when_old():
+    """one exact data-through time, and a warning when the data is days old."""
+    old = _rendered("status_freshness")
+    assert any("21:00" in p for p in old.expect.contains_any)
+    assert old.expect.contains and any("ago" in p or "old" in p for p in old.expect.contains)
+    fresh = _rendered("status_freshness", data_days_old="1")
+    assert fresh.expect.contains == []  # a day old: no warning required
+
+
+def test_notice_knows_the_repeated_failure_alert():
+    """the daily repeat ("I still can't refresh ...") is a known notice kind."""
+    assert "I still can't refresh the cost data" in _shipped()["status_notice"].expect.contains_any

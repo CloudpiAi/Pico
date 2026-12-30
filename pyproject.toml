@@ -82,7 +82,7 @@ dependencies = [
     "fastapi>=0.104.0,<1.0",
     "uvicorn>=0.24.0",
     "pyperclip==1.9.0",
-    "wcmatch>=10.0",
+    "wcmatch>=11.2",
     "fastembed==0.9.1",
     # Optional: install torch manually to enable reranker models.
     "charset-normalizer>=3.4.2",
@@ -159,7 +159,8 @@ exclude = ["benchmark*", "docs*", "plugins.focus*", "plugins.schedule*", "pico_f
 # without a known vulnerability that the image scan (grype) or pip-audit reports. Raise, never lower.
 [tool.uv]
 constraint-dependencies = [
-    "filelock>=4.2.1",
+    "bracex>=3.0",
+    "filelock>=4.3.0",
     "pygments>=2.20.0",
     "soupsieve>=4.0.0",
 ]

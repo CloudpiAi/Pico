@@ -112,6 +112,7 @@ def compute(cache_path, thresholds):
             partial = {"day": pday.isoformat(), "hours": max_end.hour, "cost": round(total(pday, pday), 2)}
         return {
             "last_full_day": day.isoformat(),
+            "data_end": max_end.isoformat(),  # the exact "data through" the answers give (max chargeperiodend)
             "partial_day": partial,
             "latest_day_cost": round(total(day, day), 2),
             "avg7": round(total(day - timedelta(days=7), day - timedelta(days=1)) / max(week_days, 1), 2),

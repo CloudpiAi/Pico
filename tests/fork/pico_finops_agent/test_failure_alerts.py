@@ -305,3 +305,78 @@ def test_the_slack_alert_shows_the_cause_and_the_aws_code():
 def test_problems_without_an_aws_code_keep_their_text():
     p = problems.config("FOCUS_REGION is not set")
     assert agent_api.failure_text(p, None) == f":warning: I couldn't refresh the cost data: {p['summary']}. {p['action']}"
+
+
+# --- QA of 6-12 Nov: a failure posted 5 days late and only once; loads started from Slack
+# failed silently; alerts said "data through Wed 4 Nov" while answers said "5 Nov 16:00 UTC".
+
+def _at(monkeypatch, when):
+    from datetime import datetime, timezone
+
+    now = datetime.fromisoformat(when).replace(tzinfo=timezone.utc)
+    monkeypatch.setattr(agent_api, "_now", lambda: now)
+    monkeypatch.setattr(agent_api, "_today", lambda: now.date())
+
+
+def test_failure_alert_repeats_daily_while_the_problem_lasts(chan, monkeypatch):
+    posts, state = chan
+    state(problem=EC2, data_end="2026-11-05T16:00:00")
+    _at(monkeypatch, "2026-11-06T18:00:00")
+    agent_api._notify_after_load(2)
+    _at(monkeypatch, "2026-11-07T06:00:00")  # 12 h later: not yet
+    agent_api._notify_after_load(2)
+    assert len(posts) == 1
+    _at(monkeypatch, "2026-11-07T18:00:00")  # a day later: again, saying it still fails
+    agent_api._notify_after_load(2)
+    assert len(posts) == 2 and "still" in posts[1].lower() and "lambda:InvokeFunction" in posts[1]
+
+
+def test_failure_alert_says_how_old_the_data_is_in_the_answers_own_terms(chan, monkeypatch):
+    posts, state = chan
+    state(problem=EC2, data_through="2026-11-04", data_end="2026-11-05T16:00:00")
+    _at(monkeypatch, "2026-11-11T04:03:00")
+    agent_api._notify_after_load(2)
+    assert "data through Thu 5 Nov 16:00 UTC (6 days old)" in posts[0]
+    assert "Wed 4 Nov" not in posts[0]  # one data-through time, the same one the answers give
+
+
+def test_a_fresh_day_needs_no_age(chan, monkeypatch):
+    posts, state = chan
+    state(problem=EC2, data_end="2026-11-05T16:00:00")
+    _at(monkeypatch, "2026-11-06T06:00:00")
+    agent_api._notify_after_load(2)
+    assert posts[0].endswith("data through Thu 5 Nov 16:00 UTC.")
+
+
+def test_failure_of_a_load_started_from_slack_is_posted_by_the_watch(chan, monkeypatch):
+    posts, state = chan
+    monkeypatch.setattr(agent_api, "_SCHEDULER", None)
+    state(problem={**EC2, "code": "timeout", "permanent": False}, data_end="2026-11-05T16:00:00")
+    agent_api.announce_new_data()
+    agent_api.announce_new_data()  # the next minute: not again
+    assert len(posts) == 1 and "couldn't refresh" in posts[0]
+
+
+def test_watch_waits_while_a_load_runs_or_a_retry_is_due(chan, monkeypatch):
+    posts, state = chan
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    state(problem=EC2, load_in_progress="2026-11-06T12:17:00+00:00")  # a Slack-started load is still running
+    agent_api.announce_new_data()
+    sched = BackgroundScheduler()
+    sched.add_job(print, "date", run_date="2099-01-01", id="pico_finops_agent_retry")
+    monkeypatch.setattr(agent_api, "_SCHEDULER", sched)
+    state(problem={**EC2, "code": "timeout", "permanent": False})
+    agent_api.announce_new_data()  # the scheduled load's retry will decide
+    assert posts == []
+
+
+def test_the_load_job_runs_after_a_sleep_however_late(monkeypatch):
+    """A laptop that slept through 18:00 loads when it wakes; the watch keeps the short grace."""
+    sched = agent_api.build_scheduler()
+    sched.start(paused=True)  # jobs get the scheduler's defaults when it starts
+    try:
+        assert sched.get_job(agent_api.JOB_ID).misfire_grace_time is None
+        assert sched.get_job(agent_api.WATCH_JOB_ID).misfire_grace_time == 300
+    finally:
+        sched.shutdown(wait=False)

@@ -480,9 +480,11 @@ def test_lambda_error_result_is_classified(run):
 def test_success_clears_the_problem_and_keeps_data_through(run, monkeypatch):
     from pico_plugin_focus_data import insights
 
-    monkeypatch.setattr(insights, "compute", lambda path, t: {"last_full_day": "2026-11-04"})
+    monkeypatch.setattr(insights, "compute", lambda path, t: {"last_full_day": "2026-11-04",
+                                                                "data_end": "2026-11-05T16:00:00"})
     rc, _, st = run([OK_NEW])
     assert rc == 0 and st["problem"] is None and st["data_through"] == "2026-11-04"
+    assert st["data_end"] == "2026-11-05T16:00:00"
 
 
 def test_months_from_a_failed_rebuild_are_announced_later(run):

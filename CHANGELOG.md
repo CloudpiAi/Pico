@@ -17,6 +17,16 @@ All notable changes to Pico are recorded here. The format follows [Keep a Change
 - The 📊 notice no longer reports a sudden increase in the first week of a new AWS export: the usual daily cost is
   averaged over the days the export covers, not over 7 days with the missing ones counted as $0. On the export's
   first day no resource is reported as new.
+- A failing data refresh is no longer reported once and then never again: the ⚠️ alert repeats once a day while the
+  problem lasts ("I still can't refresh the cost data …"), and it says how old the data is.
+- A refresh asked for in Slack that fails is now reported in the notify channel too; before, nothing was posted.
+- A scheduled refresh the host slept through (a closed laptop, a stopped VM) runs once when it wakes, instead of
+  being skipped until the next scheduled time.
+- One "data through" time everywhere: alerts and `agent check` give the exact end the answers give (for example
+  "through 5 Nov 16:00 UTC"), not the last full day.
+- Answers: every filter the question names stays in the query (a tag asked for by its value only is looked up by
+  its key first, and no match is said, never answered with the account total); "running 24/7" checks every resource
+  billed by the hour (NAT gateways too), not only EC2 instances; and an answer from data more than 2 days old says so.
 
 ## [0.3.0] - 2026-11-13
 
